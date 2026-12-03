@@ -581,11 +581,17 @@ body.has-update-banner #app {
   /* niente will-change fisso: su Android lascia rettangoli neri finché non si muove */
 }
 
+/* Solo durante pan/pinch: layer GPU temporaneo, poi si toglie */
+.viewport.gesturing .world {
+  will-change: transform;
+}
+
 .world img {
   display: block;
   max-width: none;
   user-select: none;
   -webkit-user-drag: none;
+  pointer-events: none;
   background: #d0d5db;
   box-shadow: none;
 }

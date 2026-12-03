@@ -1,4 +1,4 @@
-import { resolveLocalImageUrl } from "./image-cache.js?v=1.8.73";
+import { resolveLocalImageUrl } from "./image-cache.js?v=1.8.74";
 
 const MAX_MEM_IMAGES = 10;
 
@@ -32,6 +32,10 @@ export class MapViewer {
     this._addDrag = null;
     /** Ultimo riquadro normalizzato disegnato */
     this._addRectNorm = null;
+    /** Rect viewport cacheato durante gesture (evita layout thrash) */
+    this._vpRect = null;
+    this._rafPending = false;
+    this._gesturing = false;
 
     this.onAnnotatePlace = null;
     this.onTagMoved = null;
@@ -49,6 +53,16 @@ export class MapViewer {
     vp.addEventListener("pointermove", (e) => this._onPointerMove(e));
     vp.addEventListener("pointerup", (e) => this._onPointerUp(e));
     vp.addEventListener("pointercancel", (e) => this._onPointerUp(e));
+    vp.addEventListener("lostpointercapture", (e) => {
+      // Su alcuni Android la capture “mangia” il 2° dito: riparti senza capture
+      if (this._pointers.has(e.pointerId) && this._pointers.size >= 2) {
+        try {
+          this.viewport.releasePointerCapture(e.pointerId);
+        } catch (_) {
+          /* ignore */
+        }
+      }
+    });
     vp.addEventListener("dblclick", (e) => {
       e.preventDefault();
       this._emitTagDoubleSelect(e.clientX, e.clientY);
@@ -57,7 +71,7 @@ export class MapViewer {
       "wheel",
       (e) => {
         e.preventDefault();
-        const rect = vp.getBoundingClientRect();
+        const rect = this._viewportRect();
         const cx = e.clientX - rect.left;
         const cy = e.clientY - rect.top;
         const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
@@ -65,6 +79,40 @@ export class MapViewer {
       },
       { passive: false }
     );
+  }
+
+  _viewportRect(force = false) {
+    if (!force && this._vpRect) return this._vpRect;
+    this._vpRect = this.viewport.getBoundingClientRect();
+    return this._vpRect;
+  }
+
+  _setGesturing(on) {
+    if (this._gesturing === !!on) return;
+    this._gesturing = !!on;
+    this.viewport.classList.toggle("gesturing", this._gesturing);
+  }
+
+  /** Applica transform al prossimo frame (coalesce move multi-touch). */
+  _scheduleTransform() {
+    if (this._rafPending) return;
+    this._rafPending = true;
+    requestAnimationFrame(() => {
+      this._rafPending = false;
+      this.applyTransform();
+    });
+  }
+
+  _releaseAllCaptures() {
+    for (const id of this._pointers.keys()) {
+      try {
+        if (this.viewport.hasPointerCapture?.(id)) {
+          this.viewport.releasePointerCapture(id);
+        }
+      } catch (_) {
+        /* ignore */
+      }
+    }
   }
 
   _emitTagDoubleSelect(clientX, clientY) {
@@ -333,7 +381,7 @@ export class MapViewer {
   /** Zoom ancorato al punto (cx,cy) in coordinate viewport: quel pixel resta fermo. */
   zoomAt(cx, cy, factor) {
     const before = this.scale;
-    const next = Math.min(8, Math.max(0.2, before * factor));
+    const next = Math.min(12, Math.max(0.15, before * factor));
     if (next === before) return;
     const wx = (cx - this.tx) / before;
     const wy = (cy - this.ty) / before;
@@ -344,7 +392,7 @@ export class MapViewer {
   }
 
   _viewportPoint(clientX, clientY) {
-    const rect = this.viewport.getBoundingClientRect();
+    const rect = this._viewportRect();
     return { x: clientX - rect.left, y: clientY - rect.top };
   }
 
@@ -353,6 +401,9 @@ export class MapViewer {
     if (pts.length < 2) return;
     const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
     if (dist < 1) return;
+    // Multi-touch senza capture: su smartphone è più reattivo e non “blocca” un dito
+    this._releaseAllCaptures();
+    this._viewportRect(true);
     const mid = this._viewportPoint(
       (pts[0].x + pts[1].x) / 2,
       (pts[0].y + pts[1].y) / 2
@@ -367,6 +418,7 @@ export class MapViewer {
     this._panning = false;
     this.viewport.classList.remove("panning");
     this._panStart = null;
+    this._setGesturing(true);
   }
 
   _applyPinch() {
@@ -378,14 +430,17 @@ export class MapViewer {
       (pts[0].x + pts[1].x) / 2,
       (pts[0].y + pts[1].y) / 2
     );
+    // Lieve curve >1: allarga/stringi segue meglio il gesto (meno “appiccicato”)
+    const ratio = dist / this._pinch.startDist;
+    const boosted = Math.pow(ratio, 1.12);
     const next = Math.min(
-      8,
-      Math.max(0.2, this._pinch.startScale * (dist / this._pinch.startDist))
+      12,
+      Math.max(0.15, this._pinch.startScale * boosted)
     );
     this.scale = next;
     this.tx = mid.x - this._pinch.wx * next;
     this.ty = mid.y - this._pinch.wy * next;
-    this.applyTransform();
+    this._scheduleTransform();
     this._moved = true;
   }
 
@@ -504,17 +559,28 @@ export class MapViewer {
   }
 
   _onPointerDown(e) {
-    this.viewport.setPointerCapture(e.pointerId);
     this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    this._viewportRect(true);
+
     if (this._pointers.size === 2) {
-      // Pinch: annulla disegno selezione
+      // Pinch: annulla disegno selezione (senza rebuild overlay completo se possibile)
+      const hadSel = !!this._addDrag;
       this._addDrag = null;
       this._panning = false;
       this.viewport.classList.remove("panning");
       this._panStart = null;
       this._beginPinch();
-      this.renderOverlay();
-    } else if (this._pointers.size === 1 && !this._dragTag) {
+      if (hadSel) this.renderOverlay();
+      return;
+    }
+
+    if (this._pointers.size === 1 && !this._dragTag) {
+      // Capture solo a 1 dito (pan/tap). Col pinch la togliamo.
+      try {
+        this.viewport.setPointerCapture(e.pointerId);
+      } catch (_) {
+        /* ignore */
+      }
       if (this.addMode) {
         const p = this._clientToImagePx(e.clientX, e.clientY);
         this._addDrag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
@@ -524,6 +590,7 @@ export class MapViewer {
       } else {
         this._panning = true;
         this.viewport.classList.add("panning");
+        this._setGesturing(true);
         this._panStart = { x: e.clientX, y: e.clientY, tx: this.tx, ty: this.ty };
         this._moved = false;
       }
@@ -546,7 +613,16 @@ export class MapViewer {
     if (!this._pointers.has(e.pointerId)) return;
     this._pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    if (this._pointers.size === 2 && this._pinch) {
+    // Secondo dito arrivato tra un frame e l'altro senza passare da size===2 al down
+    if (this._pointers.size >= 2 && !this._pinch) {
+      this._addDrag = null;
+      this._panning = false;
+      this.viewport.classList.remove("panning");
+      this._panStart = null;
+      this._beginPinch();
+    }
+
+    if (this._pointers.size >= 2 && this._pinch) {
       this._applyPinch();
       return;
     }
@@ -574,7 +650,7 @@ export class MapViewer {
       this._moved = true;
       this.tx = this._panStart.tx + dx;
       this.ty = this._panStart.ty + dy;
-      this.applyTransform();
+      this._scheduleTransform();
     }
   }
 
@@ -583,6 +659,7 @@ export class MapViewer {
     const moved = this._moved;
     const finishingAdd =
       this.addMode && this._addDrag && this._pointers.size === 1;
+    const wasPinch = !!this._pinch;
 
     if (wasDrag) {
       this._dragTag = null;
@@ -590,6 +667,13 @@ export class MapViewer {
     }
 
     this._pointers.delete(e.pointerId);
+    try {
+      if (this.viewport.hasPointerCapture?.(e.pointerId)) {
+        this.viewport.releasePointerCapture(e.pointerId);
+      }
+    } catch (_) {
+      /* ignore */
+    }
 
     if (finishingAdd && this._addDrag) {
       const norm = this._normFromDrag(this._addDrag);
@@ -612,6 +696,8 @@ export class MapViewer {
       this._pinch = null;
       if (this._pointers.size === 1 && !this._dragTag) {
         const remaining = [...this._pointers.values()][0];
+        const remId = [...this._pointers.keys()][0];
+        this._viewportRect(true);
         if (this.addMode) {
           const p = this._clientToImagePx(remaining.x, remaining.y);
           this._addDrag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
@@ -619,6 +705,12 @@ export class MapViewer {
           this.viewport.classList.remove("panning");
           this._panStart = null;
         } else {
+          // Dopo pinch: pan col dito rimasto (ricattura solo ora)
+          try {
+            this.viewport.setPointerCapture(remId);
+          } catch (_) {
+            /* ignore */
+          }
           this._panning = true;
           this.viewport.classList.add("panning");
           this._panStart = {
@@ -628,6 +720,8 @@ export class MapViewer {
             ty: this.ty,
           };
         }
+        // Flush ultimo frame pinch prima del pan
+        if (wasPinch) this.applyTransform();
       }
     }
 
@@ -644,6 +738,11 @@ export class MapViewer {
       this._panStart = null;
       this._moved = false;
       this._addDrag = null;
+      this._pinch = null;
+      this._vpRect = null;
+      this._setGesturing(false);
+      // Assicura label/sync finali al termine gesture
+      this.applyTransform();
     }
   }
 }
