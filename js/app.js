@@ -12,17 +12,17 @@ import {
   countPendingCloud,
   syncAllWithCloud,
   pullMapsFromCloud,
-} from "./db.js?v=1.8.74";
-import { isFirebaseConfigured } from "./firebase-config.js?v=1.8.74";
-import { MapViewer } from "./viewer.js?v=1.8.74";
-import { runMapOcr, mergeOcrIntoMap, ocrImageRegion } from "./ocr.js?v=1.8.74";
-import { renderPlantNav, setPlantNavActive, pageForMapId } from "./plant-nav.js?v=1.8.74";
-import { APP_VERSION, APP_BUILD } from "./version.js?v=1.8.74";
+} from "./db.js?v=1.8.75";
+import { isFirebaseConfigured } from "./firebase-config.js?v=1.8.75";
+import { MapViewer } from "./viewer.js?v=1.8.75";
+import { runMapOcr, mergeOcrIntoMap, ocrImageRegion } from "./ocr.js?v=1.8.75";
+import { renderPlantNav, setPlantNavActive, pageForMapId } from "./plant-nav.js?v=1.8.75";
+import { APP_VERSION, APP_BUILD } from "./version.js?v=1.8.75";
 import {
   warmAllMapImages,
   countLocalImages,
   clearAllLocalImages,
-} from "./image-cache.js?v=1.8.74";
+} from "./image-cache.js?v=1.8.75";
 
 const $ = (sel) => document.querySelector(sel);
 

@@ -541,6 +541,8 @@ body.has-update-banner #app {
   overflow: hidden;
   cursor: grab;
   touch-action: none; /* pinch/pan gestiti da noi, niente zoom browser */
+  -webkit-user-select: none;
+  user-select: none;
   /* Evita “buchi” neri sotto l’immagine su tablet (layer GPU non ridisegnato) */
   background: #c5ccd4;
   -webkit-transform: translateZ(0);

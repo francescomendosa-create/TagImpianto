@@ -1,6 +1,6 @@
 /* Shell leggera: HTML/JS/CSS sempre da rete se online. Niente precache che blocca gli aggiornamenti. */
-const CACHE = "tag-impianto-shell-v110";
-const MAP_CACHE = "tag-impianto-maps-v110";
+const CACHE = "tag-impianto-shell-v111";
+const MAP_CACHE = "tag-impianto-maps-v111";
 
 self.addEventListener("message", (event) => {
   if (event.data && event.data.type === "SKIP_WAITING") {
